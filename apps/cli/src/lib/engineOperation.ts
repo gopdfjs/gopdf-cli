@@ -114,22 +114,29 @@ export async function saveOperationResult(
   output?: string,
   writeStdout?: (bytes: Uint8Array) => Promise<void>,
 ): Promise<string> {
-  const record = isRecord(result) ? result : undefined;
-  const binary = result instanceof Uint8Array || result instanceof Blob
-    ? result
-    : record?.bytes instanceof Uint8Array ? record.bytes : record?.blob instanceof Blob ? record.blob : undefined;
-
-  if (binary) {
-    if (!output && !writeStdout) throw new Error("This operation returns a file; set output in the request.");
-    const bytes = binary instanceof Blob ? new Uint8Array(await binary.arrayBuffer()) : binary;
-    if (!output) {
-      await writeStdout?.(bytes);
+  if (!output && writeStdout) {
+    const record = isRecord(result) ? result : undefined;
+    const bytes = record?.bytes ?? record?.blob ?? result;
+    if (bytes instanceof Uint8Array || bytes instanceof Blob) {
+      await writeStdout(bytes instanceof Blob ? new Uint8Array(await bytes.arrayBuffer()) : bytes);
       return "";
     }
-    writeBytes(output, bytes);
-    if (binary === result) return output;
-    const metadata = binary instanceof Blob ? { analysis: record?.analysis } : { report: record?.report };
-    return JSON.stringify({ output, ...metadata }, null, 2);
+  }
+  if (result instanceof Uint8Array) {
+    if (!output) throw new Error("This operation returns a file; set output in the request.");
+    writeBytes(output, result);
+    return output;
+  }
+  if (result instanceof Blob) {
+    if (!output) throw new Error("This operation returns a file; set output in the request.");
+    writeBytes(output, new Uint8Array(await result.arrayBuffer()));
+    return output;
+  }
+  if (result && typeof result === "object" && (result as { bytes?: unknown }).bytes instanceof Uint8Array) {
+    if (!output) throw new Error("This operation returns a file; set output in the request.");
+    const value = result as { bytes: Uint8Array; report?: unknown };
+    writeBytes(output, value.bytes);
+    return JSON.stringify({ output, report: value.report }, null, 2);
   }
   if (Array.isArray(result) && result.every((item) => item && typeof item === "object" && (item as { blob?: unknown }).blob instanceof Blob)) {
     if (!output) throw new Error("This operation returns files; set output to a directory in the request.");
@@ -139,6 +146,12 @@ export async function saveOperationResult(
       writeBytes(path.join(output, safeName), new Uint8Array(await item.blob.arrayBuffer()));
     }
     return `${result.length} image(s) written to ${output}`;
+  }
+  if (result && typeof result === "object" && (result as { blob?: unknown }).blob instanceof Blob) {
+    if (!output) throw new Error("This operation returns a file; set output in the request.");
+    const value = result as { blob: Blob; analysis?: unknown };
+    writeBytes(output, new Uint8Array(await value.blob.arrayBuffer()));
+    return JSON.stringify({ output, analysis: value.analysis }, null, 2);
   }
   if (Array.isArray(result) && result.every((item) => item instanceof Uint8Array)) {
     if (!output) throw new Error("This operation returns files; set output in the request.");
