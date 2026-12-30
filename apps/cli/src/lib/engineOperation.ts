@@ -38,19 +38,64 @@ export type EngineOperation = keyof typeof ENGINE_OPERATIONS;
 export type OperationRequest = {
   /** Method arguments in order. Use {"file": "path"} for Uint8Array inputs. */
   args: unknown[];
-  /** Output path; required when the result contains binary data. */
+  /** Where to save results. CLI single-file results can also go to stdout. */
   output?: string;
 };
 
-function resolveArgument(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(resolveArgument);
-  if (value && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    if (typeof record.file === "string") return readBytes(record.file);
-    if (typeof record.base64 === "string") return Uint8Array.from(Buffer.from(record.base64, "base64"));
-    return Object.fromEntries(Object.entries(record).map(([key, child]) => [key, resolveArgument(child)]));
-  }
+type ArgumentRecord = Record<string, unknown>;
+
+function isRecord(value: unknown): value is ArgumentRecord {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function resolveBytes(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  if (typeof value.file === "string") return readBytes(value.file);
+  if (typeof value.base64 === "string") return Uint8Array.from(Buffer.from(value.base64, "base64"));
   return value;
+}
+
+function mapArray(value: unknown, resolve: (item: unknown) => unknown): unknown {
+  return Array.isArray(value) ? value.map(resolve) : value;
+}
+
+function resolveField(
+  value: unknown,
+  key: string,
+  resolve: (field: unknown) => unknown = resolveBytes,
+): unknown {
+  return isRecord(value) && Object.hasOwn(value, key)
+    ? { ...value, [key]: resolve(value[key]) }
+    : value;
+}
+
+function resolveArguments(operation: EngineOperation, args: unknown[]): unknown[] {
+  return args.map((value, index) => {
+    if (index === 0) {
+      switch (operation) {
+        case "merge":
+          return mapArray(value, resolveBytes);
+        case "jpg-to-pdf":
+        case "repair-batch":
+          return mapArray(value, (item) => resolveField(item, "bytes"));
+        default:
+          return resolveBytes(value);
+      }
+    }
+    if (index !== 1) return value;
+    switch (operation) {
+      case "sign":
+        return resolveBytes(value);
+      case "watermark":
+        return resolveField(value, "image", (image) => resolveField(image, "bytes"));
+      case "apply-edits":
+        return mapArray(value, (item) => resolveField(item, "image", (image) => resolveField(image, "bytes")));
+      case "pdf-to-epub":
+        return resolveField(value, "coverImage");
+      default:
+        return value;
+    }
+  });
 }
 
 export async function executeEngineOperation(
@@ -61,25 +106,30 @@ export async function executeEngineOperation(
   const method = ENGINE_OPERATIONS[operation];
   const fn = (engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>)[method];
   if (typeof fn !== "function") throw new Error(`Engine method unavailable: ${method}`);
-  return fn.apply(engine, request.args.map(resolveArgument));
+  return fn.apply(engine, resolveArguments(operation, request.args));
 }
 
-export async function saveOperationResult(result: unknown, output?: string): Promise<string> {
-  if (result instanceof Uint8Array) {
-    if (!output) throw new Error("This operation returns a file; set output in the request.");
-    writeBytes(output, result);
-    return output;
-  }
-  if (result instanceof Blob) {
-    if (!output) throw new Error("This operation returns a file; set output in the request.");
-    writeBytes(output, new Uint8Array(await result.arrayBuffer()));
-    return output;
-  }
-  if (result && typeof result === "object" && (result as { bytes?: unknown }).bytes instanceof Uint8Array) {
-    if (!output) throw new Error("This operation returns a file; set output in the request.");
-    const value = result as { bytes: Uint8Array; report?: unknown };
-    writeBytes(output, value.bytes);
-    return JSON.stringify({ output, report: value.report }, null, 2);
+export async function saveOperationResult(
+  result: unknown,
+  output?: string,
+  writeStdout?: (bytes: Uint8Array) => Promise<void>,
+): Promise<string> {
+  const record = isRecord(result) ? result : undefined;
+  const binary = result instanceof Uint8Array || result instanceof Blob
+    ? result
+    : record?.bytes instanceof Uint8Array ? record.bytes : record?.blob instanceof Blob ? record.blob : undefined;
+
+  if (binary) {
+    if (!output && !writeStdout) throw new Error("This operation returns a file; set output in the request.");
+    const bytes = binary instanceof Blob ? new Uint8Array(await binary.arrayBuffer()) : binary;
+    if (!output) {
+      await writeStdout?.(bytes);
+      return "";
+    }
+    writeBytes(output, bytes);
+    if (binary === result) return output;
+    const metadata = binary instanceof Blob ? { analysis: record?.analysis } : { report: record?.report };
+    return JSON.stringify({ output, ...metadata }, null, 2);
   }
   if (Array.isArray(result) && result.every((item) => item && typeof item === "object" && (item as { blob?: unknown }).blob instanceof Blob)) {
     if (!output) throw new Error("This operation returns files; set output to a directory in the request.");
@@ -90,12 +140,6 @@ export async function saveOperationResult(result: unknown, output?: string): Pro
     }
     return `${result.length} image(s) written to ${output}`;
   }
-  if (result && typeof result === "object" && (result as { blob?: unknown }).blob instanceof Blob) {
-    if (!output) throw new Error("This operation returns a file; set output in the request.");
-    const value = result as { blob: Blob; analysis?: unknown };
-    writeBytes(output, new Uint8Array(await value.blob.arrayBuffer()));
-    return JSON.stringify({ output, analysis: value.analysis }, null, 2);
-  }
   if (Array.isArray(result) && result.every((item) => item instanceof Uint8Array)) {
     if (!output) throw new Error("This operation returns files; set output in the request.");
     const ext = path.extname(output);
@@ -104,11 +148,48 @@ export async function saveOperationResult(result: unknown, output?: string): Pro
     return `${result.length} files written from ${output}`;
   }
   if (result && typeof result === "object" && Array.isArray((result as { items?: unknown }).items)) {
-    const items = (result as { items: Array<{ fileName: string; ok: boolean; result?: { bytes: Uint8Array } }> }).items;
+    const { items } = result as { items: RepairBatchItem[] };
     if (output) {
-      fs.mkdirSync(output, { recursive: true });
-      for (const item of items) if (item.ok && item.result?.bytes) writeBytes(path.join(output, item.fileName), item.result.bytes);
+      writeRepairBatch(output, items);
     }
   }
   return JSON.stringify(result, (_key, value) => value instanceof Uint8Array ? { byteLength: value.byteLength } : value, 2);
+}
+
+
+type RepairBatchItem = {
+  fileName: string;
+  ok: boolean;
+  result?: { bytes: Uint8Array };
+};
+
+function writeRepairBatch(output: string, items: RepairBatchItem[]): void {
+  const destinations = new Set<string>();
+  const files = items.flatMap(({ fileName, ok, result }) => {
+    if (!ok || !result?.bytes) return [];
+    // Require a portable basename, including on Windows.
+    if (typeof fileName !== "string" || !fileName || fileName === "." || fileName === ".."
+        || /[\\/:*?"<>|\x00-\x1f]|[. ]$/.test(fileName)
+        || /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(fileName)) {
+      throw new Error(`Unsafe batch repair output name: ${JSON.stringify(fileName)}`);
+    }
+    const destination = path.join(output, fileName);
+    const key = fileName.normalize("NFC").toLowerCase();
+    if (destinations.has(key)) {
+      throw new Error(`Duplicate batch repair output: ${destination}`);
+    }
+    destinations.add(key);
+    return [{ destination, bytes: result.bytes }];
+  });
+
+  for (const { destination } of files) {
+    if (fs.lstatSync(destination, { throwIfNoEntry: false })) {
+      throw new Error(`Batch repair output already exists: ${destination}`);
+    }
+  }
+
+  fs.mkdirSync(output, { recursive: true });
+  for (const { destination, bytes } of files) {
+    fs.writeFileSync(destination, bytes, { flag: "wx" });
+  }
 }
