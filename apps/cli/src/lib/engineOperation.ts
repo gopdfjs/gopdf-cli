@@ -116,7 +116,7 @@ export async function saveOperationResult(
 ): Promise<string> {
   if (!output && writeStdout) {
     const record = isRecord(result) ? result : undefined;
-    const bytes = record?.bytes ?? record?.blob ?? result;
+    const bytes = result instanceof Blob ? result : record?.bytes ?? record?.blob ?? result;
     if (bytes instanceof Uint8Array || bytes instanceof Blob) {
       await writeStdout(bytes instanceof Blob ? new Uint8Array(await bytes.arrayBuffer()) : bytes);
       return "";
