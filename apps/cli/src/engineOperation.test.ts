@@ -35,6 +35,23 @@ describe("engine operation bridge", () => {
     expect(mergePdfs).toHaveBeenCalledWith([new Uint8Array([1, 2, 3])]);
   });
 
+  it("serializes empty results as JSON without requiring or creating output", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gopdf-operation-"));
+    tempDirs.push(dir);
+    await expect(saveOperationResult([])).resolves.toBe("[]");
+    await expect(saveOperationResult([], path.join(dir, "unused"))).resolves.toBe("[]");
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it("writes nonempty image and PDF arrays as files", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gopdf-operation-"));
+    tempDirs.push(dir);
+    await saveOperationResult([{ name: "image.png", blob: new Blob(["image"]) }], dir);
+    await saveOperationResult([new Uint8Array([7])], path.join(dir, "split.pdf"));
+    expect(fs.readFileSync(path.join(dir, "image.png"), "utf8")).toBe("image");
+    expect(fs.readFileSync(path.join(dir, "split-1.pdf"))).toEqual(Buffer.from([7]));
+  });
+
   it("writes binary engine results to the requested path", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gopdf-operation-"));
     tempDirs.push(dir);
