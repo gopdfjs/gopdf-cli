@@ -14,7 +14,7 @@ export async function runCli(argv: string[]): Promise<number> {
   const { ENGINE_OPERATIONS } = await import("./lib/engineOperation.ts");
   if (Object.hasOwn(ENGINE_OPERATIONS, cmd)) {
     const { runEngineOperation } = await import("./commands/engineOperation.ts");
-    return runEngineOperation(cmd as keyof typeof ENGINE_OPERATIONS, rest);
+    return runEngineOperation(cmd as keyof typeof ENGINE_OPERATIONS, rest, shouldUseTui(argv));
   }
 
   switch (cmd) {
