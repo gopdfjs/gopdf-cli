@@ -202,7 +202,35 @@ function writeRepairBatch(output: string, items: RepairBatchItem[]): void {
   }
 
   fs.mkdirSync(output, { recursive: true });
-  for (const { destination, bytes } of files) {
-    fs.writeFileSync(destination, bytes, { flag: "wx" });
+  const created: Array<{ destination: string; identity: fs.BigIntStats }> = [];
+  try {
+    for (const { destination, bytes } of files) {
+      const fd = fs.openSync(destination, "wx");
+      try {
+        created.push({ destination, identity: fs.fstatSync(fd, { bigint: true }) });
+        fs.writeFileSync(fd, bytes);
+      } catch (error) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Preserve the write error if closing also fails.
+        }
+        throw error;
+      }
+      fs.closeSync(fd);
+    }
+  } catch (error) {
+    for (const { destination, identity } of created.reverse()) {
+      try {
+        const current = fs.lstatSync(destination, { bigint: true, throwIfNoEntry: false });
+        if (current && current.dev === identity.dev && current.ino === identity.ino
+            && current.birthtimeNs === identity.birthtimeNs) {
+          fs.unlinkSync(destination);
+        }
+      } catch {
+        // Continue rolling back other files and preserve the original failure.
+      }
+    }
+    throw error;
   }
 }

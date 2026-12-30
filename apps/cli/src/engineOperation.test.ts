@@ -126,6 +126,56 @@ describe("batch repair destinations", () => {
     expect(fs.readFileSync(path.join(dir, "first.pdf"))).toEqual(Buffer.from([1]));
     expect(fs.readFileSync(path.join(dir, "second.pdf"))).toEqual(Buffer.from([2]));
   });
+
+  it("rolls back completed and partial writes and allows a retry in the same directory", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gopdf-batch-"));
+    tempDirs.push(dir);
+    const first = path.join(dir, "first.pdf");
+    const second = path.join(dir, "second.pdf");
+    const writeFile = fs.writeFileSync;
+    const failure = Object.assign(new Error("simulated disk full"), { code: "ENOSPC" });
+    const write = vi.spyOn(fs, "writeFileSync").mockImplementationOnce(writeFile)
+      .mockImplementationOnce((fd, bytes) => {
+        expect(fs.readFileSync(first)).toEqual(Buffer.from([1]));
+        writeFile(fd, bytes);
+        expect(fs.existsSync(second)).toBe(true);
+        throw failure;
+      });
+    try {
+      await expect(saveOperationResult(makeBatch("first.pdf", "second.pdf"), dir)).rejects.toBe(failure);
+      expect(fs.readdirSync(dir)).toEqual([]);
+    } finally {
+      write.mockRestore();
+    }
+
+    await saveOperationResult(makeBatch("first.pdf", "second.pdf"), dir);
+    expect(fs.readFileSync(first)).toEqual(Buffer.from([1]));
+    expect(fs.readFileSync(second)).toEqual(Buffer.from([2]));
+  });
+
+  it("preserves a replacement and an exclusive-create collision during rollback", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gopdf-batch-"));
+    tempDirs.push(dir);
+    const first = path.join(dir, "first.pdf");
+    const second = path.join(dir, "second.pdf");
+    const openFile = fs.openSync;
+    const open = vi.spyOn(fs, "openSync").mockImplementationOnce(openFile)
+      .mockImplementationOnce((destination, flags, mode) => {
+        fs.renameSync(first, path.join(dir, "moved.pdf"));
+        fs.writeFileSync(first, "replacement", { flag: "wx" });
+        fs.writeFileSync(second, "competing", { flag: "wx" });
+        return openFile(destination, flags, mode);
+      });
+    try {
+      await expect(saveOperationResult(makeBatch("first.pdf", "second.pdf"), dir)).rejects.toMatchObject({
+        code: "EEXIST", path: second,
+      });
+    } finally {
+      open.mockRestore();
+    }
+    expect(fs.readFileSync(first, "utf8")).toBe("replacement");
+    expect(fs.readFileSync(second, "utf8")).toBe("competing");
+  });
 });
 
 
