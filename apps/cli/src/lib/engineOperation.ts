@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getEngine } from "./getEngine.ts";
@@ -176,6 +177,58 @@ type RepairBatchItem = {
   result?: { bytes: Uint8Array };
 };
 
+function isSameFileIdentity(current: fs.BigIntStats, identity: fs.BigIntStats): boolean {
+  return current.dev === identity.dev
+    && current.ino === identity.ino
+    && current.birthtimeNs === identity.birthtimeNs;
+}
+
+function verifyOpenedDestinationIdentity(destination: string, fd: number): fs.BigIntStats | undefined {
+  let wroteProbe = false;
+  try {
+    const before = fs.lstatSync(destination, { bigint: true, throwIfNoEntry: false });
+    if (!before || !before.isFile() || before.size !== 0n) return undefined;
+
+    const probe = crypto.randomBytes(32);
+    const written = fs.writeSync(fd, probe, 0, probe.length, 0);
+    wroteProbe = written > 0;
+    if (written !== probe.length) return undefined;
+
+    const after = fs.lstatSync(destination, { bigint: true, throwIfNoEntry: false });
+    if (!after || !after.isFile() || !isSameFileIdentity(after, before) || after.size !== BigInt(probe.length)) {
+      return undefined;
+    }
+
+    const noFollow = fs.constants.O_NOFOLLOW ?? 0;
+    const verifyFd = fs.openSync(destination, fs.constants.O_RDONLY | noFollow);
+    try {
+      const observed = Buffer.allocUnsafe(probe.length + 1);
+      const bytesRead = fs.readSync(verifyFd, observed, 0, observed.length, 0);
+      if (bytesRead !== probe.length || !observed.subarray(0, probe.length).equals(probe)) {
+        return undefined;
+      }
+    } finally {
+      fs.closeSync(verifyFd);
+    }
+
+    const confirmed = fs.lstatSync(destination, { bigint: true, throwIfNoEntry: false });
+    if (!confirmed || !confirmed.isFile() || !isSameFileIdentity(confirmed, after)) {
+      return undefined;
+    }
+    return confirmed;
+  } catch {
+    return undefined;
+  } finally {
+    if (wroteProbe) {
+      try {
+        fs.ftruncateSync(fd, 0);
+      } catch {
+        // Best-effort cleanup of probe bytes on the open descriptor.
+      }
+    }
+  }
+}
+
 function writeRepairBatch(output: string, items: RepairBatchItem[]): void {
   const destinations = new Set<string>();
   const files = items.flatMap(({ fileName, ok, result }) => {
@@ -207,7 +260,17 @@ function writeRepairBatch(output: string, items: RepairBatchItem[]): void {
     for (const { destination, bytes } of files) {
       const fd = fs.openSync(destination, "wx");
       try {
-        created.push({ destination, identity: fs.fstatSync(fd, { bigint: true }) });
+        let identity: fs.BigIntStats;
+        try {
+          identity = fs.fstatSync(fd, { bigint: true });
+        } catch (error) {
+          const fallbackIdentity = verifyOpenedDestinationIdentity(destination, fd);
+          if (fallbackIdentity) {
+            created.push({ destination, identity: fallbackIdentity });
+          }
+          throw error;
+        }
+        created.push({ destination, identity });
         fs.writeFileSync(fd, bytes);
       } catch (error) {
         try {
@@ -223,8 +286,7 @@ function writeRepairBatch(output: string, items: RepairBatchItem[]): void {
     for (const { destination, identity } of created.reverse()) {
       try {
         const current = fs.lstatSync(destination, { bigint: true, throwIfNoEntry: false });
-        if (current && current.dev === identity.dev && current.ino === identity.ino
-            && current.birthtimeNs === identity.birthtimeNs) {
+        if (current && current.isFile() && isSameFileIdentity(current, identity)) {
           fs.unlinkSync(destination);
         }
       } catch {

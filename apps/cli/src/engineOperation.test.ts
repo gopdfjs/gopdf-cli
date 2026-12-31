@@ -176,6 +176,176 @@ describe("batch repair destinations", () => {
     expect(fs.readFileSync(first, "utf8")).toBe("replacement");
     expect(fs.readFileSync(second, "utf8")).toBe("competing");
   });
+
+  it("rolls back the second file when fstatSync fails after exclusive creation and allows retry", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gopdf-batch-"));
+    tempDirs.push(dir);
+    const keep = path.join(dir, "keep.txt");
+    const first = path.join(dir, "first.pdf");
+    const second = path.join(dir, "second.pdf");
+    fs.writeFileSync(keep, "unrelated");
+    const realFstatSync = fs.fstatSync;
+    const failure = Object.assign(new Error("simulated fstat failure"), { code: "EIO" });
+    let callCount = 0;
+    const fstat = vi.spyOn(fs, "fstatSync").mockImplementation(((fd, options) => {
+      callCount += 1;
+      if (callCount === 2) {
+        expect(fs.existsSync(second)).toBe(true);
+        throw failure;
+      }
+      return realFstatSync(fd, options);
+    }) as typeof fs.fstatSync);
+    try {
+      await expect(saveOperationResult(makeBatch("first.pdf", "second.pdf"), dir)).rejects.toBe(failure);
+      expect(fs.readdirSync(dir)).toEqual(["keep.txt"]);
+      expect(fs.readFileSync(keep, "utf8")).toBe("unrelated");
+    } finally {
+      fstat.mockRestore();
+    }
+
+    await saveOperationResult(makeBatch("first.pdf", "second.pdf"), dir);
+    expect(fs.readFileSync(first)).toEqual(Buffer.from([1]));
+    expect(fs.readFileSync(second)).toEqual(Buffer.from([2]));
+    expect(fs.readFileSync(keep, "utf8")).toBe("unrelated");
+  });
+
+  it.each([
+    ["empty replacement", ""],
+    ["non-empty replacement", "replacement"],
+  ])("preserves a concurrent %s when fstatSync fails after exclusive creation", async (_label, content) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gopdf-batch-"));
+    tempDirs.push(dir);
+    const keep = path.join(dir, "keep.txt");
+    const first = path.join(dir, "first.pdf");
+    const second = path.join(dir, "second.pdf");
+    const moved = path.join(dir, "moved-second.pdf");
+    fs.writeFileSync(keep, "unrelated");
+    const realFstatSync = fs.fstatSync;
+    const failure = Object.assign(new Error("simulated fstat failure"), { code: "EIO" });
+    let callCount = 0;
+    const fstat = vi.spyOn(fs, "fstatSync").mockImplementation(((fd, options) => {
+      callCount += 1;
+      if (callCount === 2) {
+        fs.renameSync(second, moved);
+        fs.writeFileSync(second, content, { flag: "wx" });
+        throw failure;
+      }
+      return realFstatSync(fd, options);
+    }) as typeof fs.fstatSync);
+    try {
+      await expect(saveOperationResult(makeBatch("first.pdf", "second.pdf"), dir)).rejects.toBe(failure);
+    } finally {
+      fstat.mockRestore();
+    }
+
+    expect(fs.existsSync(first)).toBe(false);
+    expect(fs.readFileSync(second, "utf8")).toBe(content);
+    expect(fs.readFileSync(moved)).toEqual(Buffer.alloc(0));
+    expect(fs.readFileSync(keep, "utf8")).toBe("unrelated");
+  });
+
+  it("preserves a concurrent symlink replacement when fstatSync fails after exclusive creation", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gopdf-batch-"));
+    tempDirs.push(dir);
+    const keep = path.join(dir, "keep.txt");
+    const first = path.join(dir, "first.pdf");
+    const second = path.join(dir, "second.pdf");
+    const moved = path.join(dir, "moved-second.pdf");
+    fs.writeFileSync(keep, "unrelated");
+    const realFstatSync = fs.fstatSync;
+    const failure = Object.assign(new Error("simulated fstat failure"), { code: "EIO" });
+    let callCount = 0;
+    const fstat = vi.spyOn(fs, "fstatSync").mockImplementation(((fd, options) => {
+      callCount += 1;
+      if (callCount === 2) {
+        fs.renameSync(second, moved);
+        fs.symlinkSync(keep, second);
+        throw failure;
+      }
+      return realFstatSync(fd, options);
+    }) as typeof fs.fstatSync);
+    try {
+      await expect(saveOperationResult(makeBatch("first.pdf", "second.pdf"), dir)).rejects.toBe(failure);
+    } finally {
+      fstat.mockRestore();
+    }
+
+    expect(fs.existsSync(first)).toBe(false);
+    expect(fs.lstatSync(second).isSymbolicLink()).toBe(true);
+    expect(fs.readlinkSync(second)).toBe(keep);
+    expect(fs.readFileSync(moved)).toEqual(Buffer.alloc(0));
+    expect(fs.readFileSync(keep, "utf8")).toBe("unrelated");
+  });
+
+  it("does not blindly unlink an unverified path when both fstatSync and probe verification fail", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gopdf-batch-"));
+    tempDirs.push(dir);
+    const keep = path.join(dir, "keep.txt");
+    const first = path.join(dir, "first.pdf");
+    const second = path.join(dir, "second.pdf");
+    fs.writeFileSync(keep, "unrelated");
+    const realFstatSync = fs.fstatSync;
+    const realWriteSync = fs.writeSync;
+    const failure = Object.assign(new Error("simulated fstat failure"), { code: "EIO" });
+    const probeFailure = Object.assign(new Error("simulated probe write failure"), { code: "ENOSPC" });
+    let callCount = 0;
+    let fstatFailed = false;
+    const fstat = vi.spyOn(fs, "fstatSync").mockImplementation(((fd, options) => {
+      callCount += 1;
+      if (callCount === 2) {
+        fstatFailed = true;
+        throw failure;
+      }
+      return realFstatSync(fd, options);
+    }) as typeof fs.fstatSync);
+    const write = vi.spyOn(fs, "writeSync").mockImplementation(((...args: Parameters<typeof fs.writeSync>) => {
+      if (fstatFailed) throw probeFailure;
+      return realWriteSync(...args);
+    }) as typeof fs.writeSync);
+    try {
+      await expect(saveOperationResult(makeBatch("first.pdf", "second.pdf"), dir)).rejects.toBe(failure);
+    } finally {
+      write.mockRestore();
+      fstat.mockRestore();
+    }
+
+    expect(fs.existsSync(first)).toBe(false);
+    expect(fs.existsSync(second)).toBe(true);
+    expect(fs.readFileSync(keep, "utf8")).toBe("unrelated");
+  });
+
+  it("preserves the original write error when unlinkSync is denied during rollback", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gopdf-batch-"));
+    tempDirs.push(dir);
+    const keep = path.join(dir, "keep.txt");
+    const first = path.join(dir, "first.pdf");
+    const second = path.join(dir, "second.pdf");
+    fs.writeFileSync(keep, "unrelated");
+    const realWriteFileSync = fs.writeFileSync;
+    const realUnlinkSync = fs.unlinkSync;
+    const failure = Object.assign(new Error("simulated disk full"), { code: "ENOSPC" });
+    const eacces = Object.assign(new Error("permission denied"), { code: "EACCES" });
+    const write = vi.spyOn(fs, "writeFileSync")
+      .mockImplementationOnce(realWriteFileSync)
+      .mockImplementationOnce((fd, bytes) => {
+        realWriteFileSync(fd, bytes);
+        throw failure;
+      });
+    const unlink = vi.spyOn(fs, "unlinkSync").mockImplementation((target) => {
+      if (String(target) === second) throw eacces;
+      return realUnlinkSync(target);
+    });
+    try {
+      await expect(saveOperationResult(makeBatch("first.pdf", "second.pdf"), dir)).rejects.toBe(failure);
+    } finally {
+      unlink.mockRestore();
+      write.mockRestore();
+    }
+
+    expect(fs.existsSync(first)).toBe(false);
+    expect(fs.existsSync(second)).toBe(true);
+    expect(fs.readFileSync(keep, "utf8")).toBe("unrelated");
+  });
 });
 
 
