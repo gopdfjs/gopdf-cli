@@ -1,9 +1,13 @@
 # RFC 0002 — `install.js` one-line installer
 
-- **Status**: Proposed
+- **Status**: Under Review
 - **Author**: gopdf-cli maintainers
 - **Date**: 2026-07-11
 - **Repo**: `gopdf-cli`
+
+## Summary
+
+Provide a zero-repository installer for the gopdf CLI. The Node script installs the published npm package globally and checks that the `gopdf` command is available.
 
 ## 1. Objective
 
@@ -61,10 +65,7 @@ Site build does not transform the script — maintain parity when editing (copy 
 
 ## 7. Success criteria
 
-- [ ] `scripts/install.js` installs published package on Node 18+
-- [ ] Same file served at GitHub Pages path
-- [ ] Site installation guide documents curl + env vars
-- [ ] CI smoke: `node scripts/install.js` with dry-run mock *(optional follow-up)*
+The installer must install the published package on Node 18+, and the matching script must be served at the GitHub Pages path. The site installation guide must document the curl command and supported environment variables. A CI smoke run using a dry-run mock is an optional follow-up.
 
 ## 8. Related
 
