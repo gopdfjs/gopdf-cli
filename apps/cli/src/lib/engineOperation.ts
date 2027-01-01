@@ -81,7 +81,7 @@ export async function saveOperationResult(result: unknown, output?: string): Pro
     writeBytes(output, value.bytes);
     return JSON.stringify({ output, report: value.report }, null, 2);
   }
-  if (Array.isArray(result) && result.every((item) => item && typeof item === "object" && (item as { blob?: unknown }).blob instanceof Blob)) {
+  if (Array.isArray(result) && result.length > 0 && result.every((item) => item && typeof item === "object" && (item as { blob?: unknown }).blob instanceof Blob)) {
     if (!output) throw new Error("This operation returns files; set output to a directory in the request.");
     fs.mkdirSync(output, { recursive: true });
     for (const item of result as Array<{ blob: Blob; name: string; page: number }>) {
@@ -96,7 +96,7 @@ export async function saveOperationResult(result: unknown, output?: string): Pro
     writeBytes(output, new Uint8Array(await value.blob.arrayBuffer()));
     return JSON.stringify({ output, analysis: value.analysis }, null, 2);
   }
-  if (Array.isArray(result) && result.every((item) => item instanceof Uint8Array)) {
+  if (Array.isArray(result) && result.length > 0 && result.every((item) => item instanceof Uint8Array)) {
     if (!output) throw new Error("This operation returns files; set output in the request.");
     const ext = path.extname(output);
     const stem = ext ? output.slice(0, -ext.length) : output;
