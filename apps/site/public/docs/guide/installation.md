@@ -29,6 +29,8 @@ Pin a version:
 GOPDF_VERSION=0.1.0 curl -fsSL https://gopdfjs.github.io/gopdf-cli/install.js | node
 ```
 
+The installer also accepts `GOPDF_NPM_PACKAGE` to select a package (mainly useful for testing). For example, `GOPDF_NPM_PACKAGE=@example/gopdf-cli GOPDF_VERSION=1.2.3` installs `@example/gopdf-cli@1.2.3`.
+
 Spec: [RFC 0002](https://github.com/gopdfjs/gopdf-cli/blob/main/.spec/rfc/0002-install-script.md).
 
 ## 2. npm
