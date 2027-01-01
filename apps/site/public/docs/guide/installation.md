@@ -41,16 +41,10 @@ Binaries: **`gopdf`** and **`gopdf-cli`** (same entry).
 
 ## 3. Homebrew (luban-homebrew tap)
 
-**npm 发布前**（从 main 构建）：
+Until `@gopdfjs/pdf-cli` is published to npm, build from the CLI repository's `main` branch:
 
 ```bash
 brew install --HEAD systembugtj/luban-homebrew/gopdf
-```
-
-**npm 发布后**：
-
-```bash
-brew install systembugtj/luban-homebrew/gopdf
 ```
 
 Formula lives in the **[luban-homebrew](https://github.com/systembugtj/luban-homebrew)** tap. Spec: [RFC 0003](https://github.com/gopdfjs/gopdf-cli/blob/main/.spec/rfc/0003-homebrew-formula.md).
